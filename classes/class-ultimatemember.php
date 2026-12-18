@@ -42,6 +42,7 @@ class UltimateMember {
 		add_filter( 'um_account_content_hook_security', array( $this, 'render_security_account_tab' ), 10, 2 );
 		add_filter( 'um_submit_form_data', array( $this, 'normalize_passkey_login_data' ), 1, 3 );
 		add_action( 'um_submit_form_errors_hook_login', array( $this, 'consume_passkey_handoff' ), 1 );
+		add_filter( 'cfturnstile_token_refresh_skip_forms', array( $this, 'exclude_preflight_forms_from_token_refresh' ) );
 		add_action( 'um_after_login_fields', array( $this, 'render_wordfence_2fa_fields' ), 20 );
 		add_action( 'um_after_login_fields', array( $this, 'render_passkey_login_control' ), 1002 );
 		add_action( 'wp_ajax_nopriv_jditc_w2fa_finish_passkey_login', array( $this, 'finish_passkey_login' ) );
@@ -109,6 +110,18 @@ class UltimateMember {
 	}
 
 	/**
+	 * Preserve the challenge during a managed Wordfence preflight. The login script
+	 * marks forms only when it handles retries and Turnstile supports the handoff.
+	 *
+	 * @param string $selectors Existing selectors for forms that manage their own refresh.
+	 * @return string
+	 */
+	public function exclude_preflight_forms_from_token_refresh( $selectors ) {
+		$managed_form = 'form[data-jditc-turnstile-preflight]';
+		return '' === trim( $selectors ) ? $managed_form : $selectors . ', ' . $managed_form;
+	}
+
+	/**
 	 * Render Wordfence 2FA fields on UM login forms.
 	 */
 	public function render_wordfence_2fa_fields() {
@@ -124,22 +137,11 @@ class UltimateMember {
 		$remember_selected     = is_string( $posted_remember_value ) && '' !== $posted_remember_value;
 		$disabled_attr         = $show_immediately ? '' : 'disabled';
 
-		/**
-		 * Filters whether JDITC may continue when Turnstile returns the same token after a widget reset.
-		 *
-		 * JDITC normally requires a new token because the preflight request may have consumed the previous one.
-		 * Return true only for a controlled integration whose server-side verification explicitly accepts that repeated
-		 * token after a reset, such as a documented test service. This filter does not skip server-side verification
-		 * or make an already-spent live token valid.
-		 *
-		 * @param bool $allow_reused_turnstile_token Whether JDITC may accept the same token after a widget reset.
-		 */
-		$allow_reused_turnstile_token = (bool) apply_filters( 'jditc_w2fa_allow_reused_turnstile_token', false );
-		$reused_turnstile_token_data  = $allow_reused_turnstile_token ? '1' : '0';
+		$supports_preflight = function_exists( 'cfturnstile_um_wordfence_preflight_supported' ) && cfturnstile_um_wordfence_preflight_supported();
 
 		$this->enqueue_wordfence_2fa_script();
 		?>
-		<div id="<?php echo esc_attr( $container_id ); ?>" class="um-field" data-key="wfls-token" data-jditc-w2fa="1" data-jditc-ajax-url="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" data-jditc-reused-turnstile-token="<?php echo esc_attr( $reused_turnstile_token_data ); ?>"
+		<div id="<?php echo esc_attr( $container_id ); ?>" class="um-field" data-key="wfls-token" data-jditc-w2fa="1" data-jditc-ajax-url="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" data-jditc-turnstile-preflight="<?php echo $supports_preflight ? '1' : '0'; ?>"
 		<?php
 		if ( ! $show_immediately ) :
 			?>

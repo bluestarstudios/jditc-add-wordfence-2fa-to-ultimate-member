@@ -1,15 +1,15 @@
 #### unreleased changes
 
 * New features:
-  * Improved compatibility with the "Simple CAPTCHA with Cloudflare Turnstile" plugin, including security checks for password, 2FA, and passkey logins.
+  * Improved compatibility with the "Simple CAPTCHA with Cloudflare Turnstile" plugin, version 1.45.1 and later. Password and inline 2FA logins now share one challenge, including the reCAPTCHA fallback, and respect the configured allow-submissions fallback.
 * Bug fixes:
+  * Preserved Wordfence passkey error messages.
   * Sanitize Wordfence preflight notices before rendering their limited formatting and links.
   * Display authentication errors and return to the login fields when the Wordfence preflight fails.
   * Prevent duplicate login submissions while the preflight or security check is in progress.
   * Prompt users to refresh an expired Turnstile security check during 2FA.
 * Under the hood:
-  * Added the `jditc_w2fa_allow_reused_turnstile_token` filter for controlled test integrations. It is disabled by default.
-  * Build and track the bundled DOMPurify browser asset through npm and Dependabot.
+  * Build and track the bundled DOMPurify browser asset from the locked npm dependency.
   * Fixed an issue with how passkey credentials are processed to prevent potential data loss.
 
 #### 1.1.3 / 2026-11-11

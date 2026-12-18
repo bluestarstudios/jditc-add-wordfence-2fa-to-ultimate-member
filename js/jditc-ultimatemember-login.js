@@ -50,7 +50,7 @@
 
 		var tokenInput = wrapper.querySelector('input[name="wfls-token"]');
 		var rememberInput = wrapper.querySelector('input[name="wfls-remember-device"]');
-		var allowReusedTurnstileToken = wrapper.dataset.jditcReusedTurnstileToken === '1';
+		var supportsTurnstilePreflight = wrapper.dataset.jditcTurnstilePreflight === '1';
 		var ajaxURL = wrapper.getAttribute('data-jditc-ajax-url') || '';
 		if (!ajaxURL) {
 			return;
@@ -58,7 +58,7 @@
 
 		var stepTwoActive = wrapper.style.display !== 'none';
 		var precheckInFlight = false;
-		var twoFactorTurnstileWidget = null;
+		var preflightChallenge = null;
 		var canonicalTokenIdClaimed = false;
 		var originalTokenId = tokenInput ? tokenInput.id : '';
 		var tokenLabel = wrapper.querySelector('label[for="' + originalTokenId + '"]');
@@ -218,7 +218,7 @@
 
 		function setTurnstileVisibility(visible) {
 			// If various integrations added multiple Turnstile widgets to the same form, keep them visible.
-			if (!visible && form.querySelectorAll('.cf-turnstile').length > 1) {
+			if (!supportsTurnstilePreflight || (!visible && form.querySelectorAll('.cf-turnstile').length > 1)) {
 				return;
 			}
 
@@ -245,21 +245,32 @@
 			}
 		}
 
-		function getTurnstileInput() {
-			// PHP uses the last submitted response when duplicate fields are present.
-			var controls = form.elements;
-			for (var i = controls.length - 1; i >= 0; i--) {
-				var control = controls[i];
-				if (control.tagName === 'INPUT' && control.type === 'hidden' && control.name === 'cf-turnstile-response' && !control.matches(':disabled')) {
+		function getChallengeField(name) {
+			// Match the last successful field submitted by this form, including Google's textarea.
+			for (var i = form.elements.length - 1; i >= 0; i--) {
+				var control = form.elements[i];
+				if (control.name === name && !control.matches(':disabled') &&
+					(control.type === 'hidden' || control.tagName === 'TEXTAREA')) {
 					return control;
 				}
 			}
-
 			return null;
 		}
 
-		function getTurnstileWidget(input) {
-			return input ? input.closest('.cf-turnstile') : null;
+		function getChallenge() {
+			if (!supportsTurnstilePreflight) {
+				return null;
+			}
+			var marker = getChallengeField('cfturnstile_failsafe');
+			var mode = marker ? marker.value : '';
+			if (mode === 'allow') {
+				return { mode: mode, field: null, widget: null };
+			}
+			var field = getChallengeField(mode === 'recaptcha' ? 'g-recaptcha-response' : 'cf-turnstile-response');
+			if (!field && mode !== 'recaptcha') {
+				return null;
+			}
+			return { mode: mode === 'recaptcha' ? mode : '', field: field, widget: field && field.closest('.cf-turnstile') };
 		}
 
 		function resetTurnstile(widget) {
@@ -275,66 +286,60 @@
 			}
 		}
 
-		// A successful preflight can consume the token; the final UM POST needs a fresh one.
-		function refreshTurnstileForFinalSubmit(previousToken, widget, onDone) {
-			if (!previousToken) {
-				onDone(true);
-				return;
+		function resetFailedRecaptcha(challenge) {
+			// Google resets the first widget by default. Only use it when its response
+			// still belongs to this form and there is exactly one response control.
+			if (!challenge.field || !challenge.field.isConnected) {
+				return false;
 			}
-
-			var input = getTurnstileInput();
-			if (!widget || getTurnstileWidget(input) !== widget || !resetTurnstile(widget)) {
-				onDone(false);
-				return;
+			if (!challenge.field.value || challenge.field.value !== challenge.response) {
+				return true;
 			}
-
-			var startedAt = Date.now();
-			var noticeShown = false;
-			var timer = window.setInterval(function () {
-				var refreshedInput = getTurnstileInput();
-				if (getTurnstileWidget(refreshedInput) === widget && refreshedInput.value &&
-					(refreshedInput.value !== previousToken || allowReusedTurnstileToken)) {
-					window.clearInterval(timer);
-					onDone(true);
-				} else if (Date.now() - startedAt >= 120000) {
-					window.clearInterval(timer);
-					onDone(false);
-				} else if (!noticeShown && Date.now() - startedAt >= 3000) {
-					noticeShown = true;
-					showPreflightNotice('Security check in progress. Please complete it if prompted.', false);
+			var fields = document.querySelectorAll('[name="g-recaptcha-response"]');
+			if (fields.length === 1 && fields[0] === challenge.field && window.grecaptcha) {
+				try {
+					if (window.grecaptcha.getResponse() === challenge.response) {
+						window.grecaptcha.reset();
+						return true;
+					}
+				} catch (error) {
+					// A fresh page can render a new check when the widget is unavailable.
 				}
-			}, 100);
+			}
+			return false;
 		}
 
-		function turnstileReadyForTwoFactor() {
-			if (!twoFactorTurnstileWidget) {
+		function challengeReadyForSubmit() {
+			if (!preflightChallenge || preflightChallenge.mode === 'allow') {
 				return true;
 			}
 
-			var input = getTurnstileInput();
-			var widget = getTurnstileWidget(input);
-			var available = twoFactorTurnstileWidget.isConnected && (!widget || widget === twoFactorTurnstileWidget) &&
-				window.turnstile && typeof window.turnstile.reset === 'function';
+			var current = getChallenge();
+			if (!current || current.mode !== preflightChallenge.mode ||
+				(preflightChallenge.widget && current.widget !== preflightChallenge.widget)) {
+				setTurnstileVisibility(true);
+				showPreflightNotice('Please refresh the page to load a new security check.', true);
+				return false;
+			}
+
 			var expired = false;
-			if (available && widget && typeof window.turnstile.isExpired === 'function') {
+			if (current.widget && window.turnstile && typeof window.turnstile.isExpired === 'function') {
 				try {
-					expired = window.turnstile.isExpired(widget);
+					expired = window.turnstile.isExpired(current.widget);
 				} catch (error) {
-					// The server remains responsible for validating the submitted token.
+					// The provider still verifies the response on the server.
 				}
 			}
 
-			if (available && widget && input.value && !expired) {
+			if (current.field && current.field.value && !expired) {
 				return true;
 			}
 
 			setTurnstileVisibility(true);
 			if (expired) {
-				resetTurnstile(widget);
+				resetTurnstile(current.widget);
 			}
-
-			showPreflightNotice(available ? 'Please complete the security check, then try again.' :
-				'We couldn’t load the security check. Please refresh the page and try again.', !available);
+			showPreflightNotice('Please complete the security check, then try again.', false);
 			return false;
 		}
 
@@ -354,8 +359,8 @@
 			hideCodeRequiredNotice();
 			setCanonicalTokenMarker(true);
 
-			var turnstileInput = getTurnstileInput();
-			setTurnstileVisibility(!turnstileInput || !turnstileInput.value);
+			var challenge = getChallenge();
+			setTurnstileVisibility(!challenge || !challenge.widget || !challenge.field.value);
 			clearPreflightNotice();
 
 			setFieldVisibilityByKey(['username', 'user_login', 'user_email', 'user_password'], false);
@@ -369,7 +374,7 @@
 
 		function showCredentialsStep() {
 			stepTwoActive = false;
-			twoFactorTurnstileWidget = null;
+			preflightChallenge = null;
 			wrapper.style.display = 'none';
 			setCanonicalTokenMarker(false);
 			setTurnstileVisibility(true);
@@ -390,11 +395,15 @@
 			payload.append('username', username);
 			payload.append('password', password);
 
-			var turnstileInput = getTurnstileInput();
-			var turnstileToken = turnstileInput ? turnstileInput.value : '';
-			var turnstileWidget = getTurnstileWidget(turnstileInput);
-			if (turnstileToken) {
-				payload.append('cf-turnstile-response', turnstileToken);
+			var challenge = getChallenge();
+			if (challenge) {
+				if (challenge.mode) {
+					payload.append('cfturnstile_failsafe', challenge.mode);
+				}
+				if (challenge.field && challenge.field.value) {
+					challenge.response = challenge.field.value;
+					payload.append(challenge.field.name, challenge.response);
+				}
 			}
 
 			fetch(ajaxURL, {
@@ -412,9 +421,9 @@
 					return resp.json();
 				})
 				.then(function (json) {
-					onDone(null, json, turnstileToken, turnstileWidget);
+					onDone(null, json, challenge);
 				}, function (err) {
-					onDone(err, null, turnstileToken, turnstileWidget);
+					onDone(err, null, challenge);
 				});
 		}
 
@@ -427,7 +436,7 @@
 
 		function runPrecheckAndMaybeSubmit(event) {
 			if (stepTwoActive) {
-				if (!turnstileReadyForTwoFactor()) {
+				if (!challengeReadyForSubmit()) {
 					stopSubmitEvent(event);
 				}
 				return;
@@ -455,43 +464,37 @@
 			clearPreflightNotice();
 			precheckInFlight = true;
 
-			doWordfencePrecheck(username, password, function (err, json, turnstileToken, turnstileWidget) {
+			doWordfencePrecheck(username, password, function (err, json, challenge) {
 				var needsTwoFactor = !err && json && (json.two_factor_required ||
 					(typeof json.error === 'string' && /CODE REQUIRED/i.test(json.error)));
+				precheckInFlight = false;
 				if (needsTwoFactor || (!err && json && json.login)) {
-					refreshTurnstileForFinalSubmit(turnstileToken, turnstileWidget, function (refreshed) {
-						precheckInFlight = false;
-						if (!refreshed) {
-							showCredentialsStep();
-							resetTurnstile(turnstileWidget);
-							showPreflightNotice('We couldn’t complete the security check. Please refresh the page and try again.', true);
-							return;
-						}
-
-						clearPreflightNotice();
-						if (needsTwoFactor) {
-							twoFactorTurnstileWidget = turnstileToken ? turnstileWidget : null;
-							showTokenStep();
-						} else {
-							form.submit();
-						}
-					});
-
+					// Simple Cloudflare Turnstile 1.45.1+ accepts the preflight response once on the final UM POST.
+					preflightChallenge = challenge;
+					if (needsTwoFactor) {
+						showTokenStep();
+					} else if (challengeReadyForSubmit()) {
+						form.submit();
+					}
 					return;
 				}
 
-				precheckInFlight = false;
 				showCredentialsStep();
-				if (turnstileToken) {
-					resetTurnstile(turnstileWidget);
+				var message = !err && json && (json.error || json.message);
+				if (typeof message !== 'string' || !message) {
+					message = 'An error was encountered while trying to authenticate. Please try again.';
 				}
-
-				showPreflightNotice(
-					err ? 'An error was encountered while trying to authenticate. Please try again.' :
-						(json && (json.error || json.message) ? (json.error || json.message) : 'An error was encountered while trying to authenticate. Please try again.'),
-					true
-				);
+				if (challenge && challenge.mode === 'recaptcha' && !resetFailedRecaptcha(challenge)) {
+					message += '\nPlease refresh the page for a new security check before trying again.';
+				} else if (challenge && challenge.widget) {
+					resetTurnstile(challenge.widget);
+				}
+				showPreflightNotice(message, true);
 			});
+		}
+
+		if (supportsTurnstilePreflight) {
+			form.setAttribute('data-jditc-turnstile-preflight', '1');
 		}
 
 		var existingRequiredError = form.querySelector('.um-error-code-wfls_twofactor_required');
@@ -577,6 +580,10 @@
 		};
 	}
 
+	function getAJAXResponseData(json) {
+		return json && json.data && typeof json.data === 'object' ? json.data : json;
+	}
+
 	function attachPasskeyControl(wrapper) {
 		if (wrapper.dataset.jditcPasskeyInitialized === '1') {
 			return;
@@ -618,7 +625,7 @@
 			})
 				.then(function (response) {
 					return response.json().then(function (json) {
-						return json.data && json.success ? json.data : json;
+						return getAJAXResponseData(json);
 					});
 				})
 				.then(function (beginResponse) {
@@ -645,7 +652,7 @@
 				})
 				.then(function (response) {
 					return response.json().then(function (json) {
-						return json.data && json.success ? json.data : json;
+						return getAJAXResponseData(json);
 					});
 				})
 				.then(function (finishResponse) {

@@ -11,3 +11,4 @@ The PHP integration loads the minified asset before the JDITC login script, unle
 `SCRIPT_DEBUG` is enabled, when it loads the readable build. If the sanitizer cannot run,
 the login script uses text-only notices instead of inserting untrusted HTML.
 
+Maintainers can enable Dependabot alerts and security updates for the locked npm dependency in the repository settings.
