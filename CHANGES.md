@@ -9,7 +9,7 @@
   * Prevent duplicate login submissions while the preflight or security check is in progress.
   * Prompt users to refresh an expired Turnstile security check during 2FA.
 * Under the hood:
-  * Build and track the bundled DOMPurify browser asset from the locked npm dependency.
+  * Generate DOMPurify from the locked npm dependency when building the plugin and verify the bundled files in the release ZIP.
   * Fixed an issue with how passkey credentials are processed to prevent potential data loss.
 
 #### 1.1.3 / 2026-11-11

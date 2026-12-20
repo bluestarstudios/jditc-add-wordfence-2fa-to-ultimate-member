@@ -5,6 +5,7 @@
 # Generated release artifacts
 /assets
 /readme.txt
+/js/vendor/
 # Development environment files that don't need to be in the repository
 /markdownlint.json
 /.vscode

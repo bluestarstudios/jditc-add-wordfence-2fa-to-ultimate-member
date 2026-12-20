@@ -19,17 +19,30 @@ jobs:
       with:
         node-version-file: '.nvmrc'
         cache: 'npm'
-    - name: Install JavaScript dependencies
-      run: npm ci --ignore-scripts
-    - name: Verify generated DOMPurify files
-      run: |
-        npm run sync:dompurify
-        git diff --exit-code -- js/vendor/dompurify
     - name: Set up PHP
       uses: shivammathur/setup-php@v2
       with:
         php-version: '8.1'
         tools: composer:v2
+    - name: Build the release ZIP and verify bundled DOMPurify
+      shell: bash
+      run: |
+        slug=jditc-add-wordfence-2fa-to-ultimate-member
+        mkdir "$RUNNER_TEMP/$slug"
+        git archive HEAD | tar -x -C "$RUNNER_TEMP/$slug"
+        cd "$RUNNER_TEMP/$slug"
+        test ! -e js/vendor
+        bash .github/bin/build-package.sh ci
+
+        unzip -q "../$slug-ci.zip" "$slug/js/vendor/dompurify/*" -d "$RUNNER_TEMP/unpacked"
+        packaged="$RUNNER_TEMP/unpacked/$slug/js/vendor/dompurify"
+        for asset in purify.js purify.js.map purify.min.js purify.min.js.map; do
+          cmp "node_modules/dompurify/dist/$asset" "$packaged/$asset"
+        done
+        cmp node_modules/dompurify/LICENSE "$packaged/LICENSE"
+        expected_version=$(node -p "require('./node_modules/dompurify/package.json').version")
+        packaged_version=$(php -r 'echo require $argv[1];' "$packaged/version.php")
+        test "$packaged_version" = "$expected_version"
     - name: Install dependencies
       run: composer install --no-interaction --no-progress --prefer-dist
     - name: Run PHPCS
